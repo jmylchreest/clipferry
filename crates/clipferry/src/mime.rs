@@ -76,16 +76,14 @@ pub fn content_types(mime_types: &[String]) -> Vec<&String> {
 
 /// Detect Xwayland-bridge mirror offers (§10.1).
 ///
-/// Xwayland's builtin selection bridge mirrors an X11 `TARGETS` list into
-/// Wayland MIME strings near-verbatim, carrying protocol atoms no real
-/// application would ever offer. *Which* atoms survive is bridge-specific —
-/// xwayland-satellite drops `TARGETS` but keeps `TIMESTAMP` — so any one of
-/// them is the fingerprint. Requiring a particular pair missed satellite's
-/// mirrors entirely, which then read as fresh Wayland copies.
+/// Native Wayland GTK clients can advertise `SAVE_TARGETS` alongside text
+/// or images. It is still a protocol target, but not evidence of a mirror.
+/// Any other protocol atom suffices: xwayland-satellite drops `TARGETS`
+/// but keeps `TIMESTAMP`.
 pub fn is_x11_mirror(mime_types: &[String]) -> bool {
     mime_types
         .iter()
-        .any(|t| PROTOCOL_TARGETS.contains(&t.as_str()))
+        .any(|t| t != "SAVE_TARGETS" && PROTOCOL_TARGETS.contains(&t.as_str()))
 }
 
 /// Streamable content transform for the §7 translation rows. Both variants
@@ -272,6 +270,20 @@ mod tests {
         // Without a uri-list the Qt image passes through verbatim.
         let (adv, _) = x2w_translate(&owned(&[QT_IMAGE]));
         assert!(adv.contains(&QT_IMAGE.to_owned()));
+    }
+
+    #[test]
+    fn gtk_save_targets_is_not_a_mirror_fingerprint() {
+        let text = owned(&["text/plain;charset=utf-8", "UTF8_STRING", "SAVE_TARGETS"]);
+        let image = owned(&["image/png", "SAVE_TARGETS"]);
+        assert!(!is_x11_mirror(&text));
+        assert!(!is_x11_mirror(&image));
+        assert_eq!(content_types(&image), vec!["image/png"]);
+        assert!(is_x11_mirror(&owned(&[
+            "image/png",
+            "SAVE_TARGETS",
+            "TIMESTAMP"
+        ])));
     }
 
     #[test]
