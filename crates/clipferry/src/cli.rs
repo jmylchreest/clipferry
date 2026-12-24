@@ -15,7 +15,7 @@ pub enum SyncMode {
 pub struct Options {
     pub oneshot_check: bool,
     pub log_level: LevelFilter,
-    /// §4.2 idle timeout in seconds; 0 (default) = no timeout.
+    /// §4.2 idle timeout in seconds. Zero uses path-specific defaults.
     pub transfer_timeout: u64,
     /// §4.2.1 transfer strategy.
     pub sync_mode: SyncMode,
@@ -74,7 +74,8 @@ Options:
                                0/unlimited = no cap)  [default: 10M]
       --primary                Also bridge the PRIMARY selection
       --skip-sensitive         Do not bridge password-manager-hinted offers
-      --transfer-timeout SECS  Idle timeout for payload transfers; 0 = none  [default: 0]
+      --transfer-timeout SECS  Idle timeout [default: 0]. At 0, Wayland snapshot
+                               capture uses 2s. Other transfers have no idle timeout.
       --no-landlock            Disable the in-process Landlock sandbox
       --aggressive-claims      Claim immediately instead of backstopping, and
                                re-claim when another bridge takes our claim
@@ -200,7 +201,7 @@ mod tests {
     }
 
     #[test]
-    fn timeout_defaults_to_infinite() {
+    fn transfer_timeout_defaults_to_zero() {
         let Parsed::Run(o) = run(&[]).unwrap() else {
             panic!("expected Run")
         };

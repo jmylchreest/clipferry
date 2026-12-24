@@ -38,6 +38,21 @@ impl PayloadRope {
         self.len == 0
     }
 
+    /// Append a fragment without ever reallocating a buffer that holds clipboard bytes.
+    pub(crate) fn append_fragment(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            if self.chunks.last().is_none_or(|c| c.len() == CHUNK_SIZE) {
+                self.chunks
+                    .push(Zeroizing::new(Vec::with_capacity(CHUNK_SIZE)));
+            }
+            let chunk = self.chunks.last_mut().expect("allocated a chunk");
+            let n = (CHUNK_SIZE - chunk.len()).min(bytes.len());
+            chunk.extend_from_slice(&bytes[..n]);
+            self.len += n;
+            bytes = &bytes[n..];
+        }
+    }
+
     /// Read `src` to EOF in `CHUNK_SIZE` steps. Each chunk is allocated once
     /// at full size, filled, then truncated — capacity never changes, so no
     /// payload byte ever transits a reallocation. `cap`: abort as soon as
