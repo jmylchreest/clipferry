@@ -27,7 +27,7 @@ jobs:
     if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.publish)
     permissions:
       contents: read
-    uses: jmylchreest/gha/.github/workflows/aur.yml@6a37f7851f5db405b9619c22e28ffa700ea405b0
+    uses: jmylchreest/gha/.github/workflows/aur.yml@b84b86cc2fabed53a24692d7ef4dc52edb685221 # v1.0.0
     with:
       packages: clipferry clipferry-git
       tag: ${{ inputs.tag || 'v0.0.3' }}
@@ -35,7 +35,7 @@ jobs:
     if: vars.AUR_PUBLISH == 'true' && ((github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main') || (github.event_name == 'release' && !github.event.release.prerelease))
     permissions:
       contents: write
-    uses: jmylchreest/gha/.github/workflows/aur.yml@6a37f7851f5db405b9619c22e28ffa700ea405b0
+    uses: jmylchreest/gha/.github/workflows/aur.yml@b84b86cc2fabed53a24692d7ef4dc52edb685221 # v1.0.0
     with:
       packages: clipferry
       tag: ${{ inputs.tag || github.ref_name }}
@@ -49,7 +49,7 @@ jobs:
     if: vars.AUR_PUBLISH == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
-    uses: jmylchreest/gha/.github/workflows/aur.yml@6a37f7851f5db405b9619c22e28ffa700ea405b0
+    uses: jmylchreest/gha/.github/workflows/aur.yml@b84b86cc2fabed53a24692d7ef4dc52edb685221 # v1.0.0
     with:
       packages: clipferry-git
       publish: true
