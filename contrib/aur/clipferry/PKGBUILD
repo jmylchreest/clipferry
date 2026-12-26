@@ -2,7 +2,7 @@
 pkgname=clipferry
 pkgver=0.0.1
 pkgrel=1
-pkgdesc="Lazy X11 <-> Wayland clipboard bridge for xwayland-satellite setups"
+pkgdesc='On-demand clipboard bridge between X11 and Wayland for xwayland-satellite'
 arch=(x86_64 aarch64)
 url="https://github.com/jmylchreest/clipferry"
 license=(MIT)
