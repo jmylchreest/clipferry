@@ -1296,6 +1296,98 @@ impl App {
     }
 }
 
+/// A Wayland source can interleave formats on one UI thread. Drain a ready
+/// fragment per pipe per pass, so a full pipe cannot stall an earlier one.
+/// Only insert a format after EOF. Partial data must never reach a paste.
+fn capture_wayland_pipes(
+    pipes: Vec<(String, std::io::PipeReader)>,
+    cap: Option<usize>,
+    timeout: Option<Duration>,
+) -> HashMap<String, PayloadRope> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+    use std::io::{ErrorKind, Read};
+    use zeroize::Zeroizing;
+
+    let mut data = HashMap::new();
+    let mut pending = Vec::new();
+    for (mime, reader) in pipes {
+        match fcntl_getfl(&reader).and_then(|flags| fcntl_setfl(&reader, flags | OFlags::NONBLOCK))
+        {
+            Ok(()) => pending.push((mime, reader, PayloadRope::default())),
+            Err(e) => warn!("event=capture_nonblocking_failed error={e}"),
+        }
+    }
+    let mut buf = Zeroizing::new(vec![0; crate::payload::CHUNK_SIZE]);
+    // Some sources deliver formats in sequence. Keep waiting while the batch
+    // advances, but never let a partly written pipe disable the idle timer.
+    let mut ready: Vec<usize> = Vec::with_capacity(pending.len());
+    let idle = timeout.unwrap_or(Duration::from_secs(2));
+    let mut last_progress = Instant::now();
+    while !pending.is_empty() {
+        let remaining = idle.saturating_sub(last_progress.elapsed());
+        if remaining.is_zero() {
+            break;
+        }
+        let spec = Timespec {
+            tv_sec: i64::try_from(remaining.as_secs()).unwrap_or(i64::MAX),
+            tv_nsec: remaining.subsec_nanos().into(),
+        };
+        let mut fds: Vec<_> = pending
+            .iter()
+            .map(|(_, r, _)| PollFd::new(r, PollFlags::IN))
+            .collect();
+        match poll(&mut fds, Some(&spec)) {
+            Ok(0) => break,
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(e) => {
+                warn!("event=capture_poll_failed error={e}");
+                break;
+            }
+            Ok(_) => {}
+        }
+        // Include HUP: the kernel may still have unread final bytes. Release
+        // the fd borrows before mutating the list, removing in reverse order.
+        ready.extend(
+            fds.iter()
+                .enumerate()
+                .filter_map(|(i, fd)| (!fd.revents().is_empty()).then_some(i)),
+        );
+        drop(fds);
+        while let Some(i) = ready.pop() {
+            let (_, reader, rope) = &mut pending[i];
+            match reader.read(&mut buf) {
+                Ok(0) => {
+                    let (mime, _, whole) = pending.swap_remove(i);
+                    if !whole.is_empty() {
+                        data.insert(mime, whole);
+                    }
+                }
+                Ok(n) => {
+                    if cap.is_some_and(|max| n > max.saturating_sub(rope.len())) {
+                        pending.swap_remove(i);
+                        warn!("event=snapshot_skip dir=w2x reason=over-cap");
+                    } else {
+                        rope.append_fragment(&buf[..n]);
+                    }
+                }
+                Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) => {
+                    continue;
+                }
+                Err(e) => {
+                    pending.swap_remove(i);
+                    debug!("event=snapshot_skip dir=w2x error={e}");
+                }
+            }
+            last_progress = Instant::now();
+        }
+    }
+    if !pending.is_empty() {
+        warn!("event=capture_incomplete dir=w2x count={}", pending.len());
+    }
+    data
+}
+
 /// Read each pipe to EOF (bounded by `cap` per type) and deliver the snapshot
 /// back to the event loop. Over-cap or failed types are skipped — they degrade
 /// to lazy (§4.2.1), which on the W→X capture path (§4.2.2) means the type is
@@ -1309,6 +1401,14 @@ fn collect_snapshot(
     dir: &'static str,
     tx: &calloop::channel::Sender<SnapshotMsg>,
 ) {
+    if dir == "w2x" {
+        let data = capture_wayland_pipes(pipes, cap, timeout);
+        let _ = tx.send(SnapshotMsg {
+            kind,
+            snapshot: Snapshot { epoch, data },
+        });
+        return;
+    }
     let mut data = HashMap::new();
     for (mime, reader) in pipes {
         // Same zero-progress bound as lazy transfers: a source that never
@@ -1319,12 +1419,6 @@ fn collect_snapshot(
                 if !rope.is_empty() {
                     data.insert(mime, rope);
                 }
-            }
-            Ok(ReadOutcome::Overflow(_)) if dir == "w2x" => {
-                warn!(
-                    "event=snapshot_skip dir={dir} sel={} mime={mime:?} reason=over-cap",
-                    kind.key()
-                );
             }
             Ok(ReadOutcome::Overflow(_)) => {
                 debug!(
@@ -1348,6 +1442,102 @@ fn collect_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_drains_interleaved_formats_without_losing_either() {
+        use std::io::Write;
+        let (a, mut first) = std::io::pipe().expect("pipe A");
+        let (b, mut second) = std::io::pipe().expect("pipe B");
+        let size = 2 * 1024 * 1024 + 37;
+        let writer = std::thread::spawn(move || {
+            first.write_all(b"begin").expect("prefix");
+            second.write_all(&vec![0x5a; size]).expect("large payload");
+            drop(second);
+            first.write_all(b"end")
+        });
+        let (tx, rx) = calloop::channel::channel();
+        collect_snapshot(
+            SelKind::Clipboard,
+            17,
+            vec![("text/plain".into(), a), ("image/png".into(), b)],
+            Some(size),
+            Some(Duration::from_millis(500)),
+            "w2x",
+            &tx,
+        );
+        let snapshot = rx.recv().expect("snapshot").snapshot;
+        assert!(
+            writer.join().expect("writer").is_ok(),
+            "first pipe closed while waiting on the second"
+        );
+        assert_eq!(snapshot.epoch, 17);
+        assert_eq!(snapshot.data.len(), 2);
+        assert_eq!(
+            &snapshot.data["text/plain"].to_contiguous()[..],
+            b"beginend"
+        );
+        let image = &snapshot.data["image/png"];
+        assert_eq!(image.len(), size);
+        assert!(image.chunks().flatten().all(|b| *b == 0x5a));
+    }
+
+    #[test]
+    fn snapshot_bounds_idle_partial_writers_by_default() {
+        use std::io::Write;
+        let (a, mut half) = std::io::pipe().expect("first pipe");
+        let (b, mut ok) = std::io::pipe().expect("second pipe");
+        half.write_all(b"truncated").expect("partial");
+        ok.write_all(b"complete").expect("whole");
+        drop(ok);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let data =
+                capture_wayland_pipes(vec![("bad".into(), a), ("good".into(), b)], None, None);
+            let _ = tx.send(data);
+        });
+        let result = rx.recv_timeout(Duration::from_millis(3500));
+        drop(half);
+        worker.join().expect("collector");
+        let data = result.expect("a partial writer kept the default capture alive");
+        assert_eq!(data.len(), 1);
+        assert_eq!(&data["good"].to_contiguous()[..], b"complete");
+    }
+
+    #[test]
+    fn snapshot_drains_28_formats_with_a_stale_writer_and_a_size_cap() {
+        use std::io::Write;
+        let mut inputs = Vec::new();
+        let mut writers = Vec::new();
+        for i in 0..28 {
+            let (r, w) = std::io::pipe().expect("pipe");
+            inputs.push((format!("format-{i}"), r));
+            writers.push(w);
+        }
+        let mut stale = writers.remove(0);
+        stale.write_all(b"do not serve").expect("prefix");
+        let cap = crate::payload::CHUNK_SIZE * 3 + 29;
+        let writer = std::thread::spawn(move || {
+            for (n, mut w) in (1u8..=27).zip(writers).rev() {
+                match n {
+                    1 => (),
+                    2 => {
+                        let _ = w.write_all(&vec![n; cap + 1]);
+                    }
+                    3 => w.write_all(&vec![n; cap]).expect("at cap"),
+                    _ => w.write_all(&[n; 57]).expect("small"),
+                }
+            }
+        });
+        let data = capture_wayland_pipes(inputs, Some(cap), Some(Duration::from_millis(200)));
+        drop(stale);
+        writer.join().expect("producer");
+        assert_eq!(data.len(), 25);
+        for n in 3u8..=27 {
+            let rope = &data[&format!("format-{n}")];
+            assert_eq!(rope.len(), if n == 3 { cap } else { 57 });
+            assert!(rope.chunks().flatten().all(|b| *b == n));
+        }
+    }
 
     fn mimes(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| (*s).to_owned()).collect()

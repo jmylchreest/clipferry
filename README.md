@@ -43,7 +43,7 @@ Every flag is safe to omit; the defaults are the recommended setup.
 | `--eager-max-size SIZE` | `10M` | Per-type eager snapshot cap (`512K`, `1G`, `0`/`unlimited`). Over-cap types degrade to lazy. |
 | `--primary` | off | Also bridge the PRIMARY (middle-click) selection, debounced. |
 | `--skip-sensitive` | off | Don't bridge password-manager-hinted offers; otherwise they bridge with types suppressed from logs. |
-| `--transfer-timeout SECS` | `0` (none) | *Idle* timeout for stalled transfers. The first byte is always bounded at 2 s regardless — silence is never forwarded to a waiting application. |
+| `--transfer-timeout SECS` | `0` | With `0`, Wayland → X11 snapshots time out after 2 s of inactivity across all formats. Other transfers keep their existing first-byte and handshake limits with no idle timeout after data arrives. Set a positive value to specify the idle timeout in seconds. |
 | `--aggressive-claims` | off | Claim immediately instead of backstopping (see below), and re-claim when another *bridge* takes our claim — never from real applications. |
 | `--no-landlock` | off | Disable the sandbox (debugging only). |
 | `--oneshot-check` | — | Print detected protocols/versions and exit. |
