@@ -107,8 +107,8 @@ impl OwnX11Claim {
     /// True when an offer carrying `mime_types` can only be this claim coming
     /// back at us: it advertises no *content* type we did not ourselves
     /// advertise, and it is identifiable as a mirror — either by fingerprint
-    /// (it re-exports X11 protocol machinery, which no Wayland application
-    /// offers) or, failing that, by landing inside `MIRROR_ECHO_WINDOW`.
+    /// (see `mime::is_x11_mirror`) or, failing that, by landing inside
+    /// `MIRROR_ECHO_WINDOW`.
     ///
     /// Protocol targets are compared out rather than required to be absent:
     /// xwayland-satellite re-publishes our X11 `TARGETS` list verbatim except
@@ -1621,6 +1621,7 @@ mod tests {
             mime_types: mimes(&["image/png"]),
         };
         assert!(!claim.is_echo(&mimes(&["image/png"])));
+        assert!(!claim.is_echo(&mimes(&["image/png", "SAVE_TARGETS"])));
     }
 
     /// An empty offer must never match — otherwise a claim with no types
